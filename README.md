@@ -3,26 +3,32 @@
 [![npm version](https://img.shields.io/npm/v/@suspectjs/core.svg)](https://www.npmjs.com/package/@suspectjs/core)
 [![npm downloads](https://img.shields.io/npm/dm/@suspectjs/core.svg)](https://www.npmjs.com/package/@suspectjs/core)
 
-**Suspect Core** is the framework-independent core authentication engine for **Suspect** — an open-source authentication system for Node.js developers, focused on simplicity, modularity, and clear separation between authentication logic and your application's storage layer.
+**Suspect Core** is the framework-independent core authentication engine for **Suspect** — an open-source authentication system for Node.js developers, focused on simplicity, modularity, and clear separation between cryptographic authentication primitives and your application's database and HTTP layers.
 
 ## Features
 
 - **Password hashing and verification** using Argon2id (`argon2`)
-- **User input validation** for email format, email normalization (trim + lowercase), and minimum password length
-- **Registration payload preparation** returning normalized email and hashed password without exposing plain passwords
-- **Login verification** with credential checks and JWT access token issuance
-- **Stateless JWT access tokens** signed and verified with `HS256` (`jose`)
-- **Structured authentication errors** via `AuthError` with machine-readable error codes and HTTP status codes
-- **Pure ES Modules (`ESM`)** with zero framework lock-in and no database coupling
+- **User input validation** with email normalization (`trim().toLowerCase()`) and minimum password checks
+- **Registration payload preparation** returning normalized email and Argon2id `passwordHash`
+- **Login verification** with credential checks and `HS256` JWT access token issuance (`jose`)
+- **Opaque refresh tokens** with SHA-256 storage hashing, token rotation, and token-family reuse detection
+- **Framework-independent session management** supporting multiple sessions per user, activity tracking, expiration, and revocation
+- **Logout and revocation helpers** for revoking individual sessions, all user sessions, and checking persisted revocation state
+- **Single-use password reset flow** with opaque hashed tokens, anti-enumeration support, and Argon2id password re-hashing
+- **Single-use email verification flow** with opaque hashed tokens and optional email binding
+- **Structured errors** via `AuthError` with stable error codes and HTTP status codes
+- **Pure ES Modules (`ESM`)** using Node.js `node:crypto` with zero framework or database lock-in
 
 ## Current Project Status & Limitations
 
-`@suspectjs/core` is currently at **v0.1.0** and provides foundational authentication primitives. Before adopting it, note the following scope and limitations:
+`@suspectjs/core` is currently at **v0.1.0**. It provides **reusable authentication and security primitives only**:
 
-- **No database integration:** Suspect Core does **not** connect to a database, manage database adapters, or save/fetch users automatically. Your application is responsible for persisting registration output and retrieving user records for login.
-- **Email and password only:** `validateUser` and `registerUser` currently accept and return only `email` and `password` (`{ email, passwordHash }` from `registerUser`). Application-specific fields such as `name`, `username`, `phone`, or profile metadata must be validated and stored separately by your application.
-- **Access tokens only:** Only short-lived `HS256` JWT access tokens are included in this release. Refresh tokens, session revocation/blacklists, email verification, password reset flows, OAuth, and MFA are not implemented yet.
-- **ES Modules only:** The package sets `"type": "module"` and exports ESM only (`./src/index.js`).
+- **No database integration:** Suspect Core does **not** connect to, read from, or write to any database. Your application must persist users, sessions, refresh token records, password reset records, and email verification records in its own database.
+- **No email delivery:** Suspect Core generates and verifies reset/verification tokens, but does **not** send emails or integrate with SMTP/email providers.
+- **No HTTP/framework adapters:** Routes, middleware, cookies, CSRF protection, and rate limiting belong in your application or API gateway.
+- **Email and password registration only:** `validateUser` and `registerUser` accept only `email` and `password`. Application-specific fields (`name`, `username`, `phone`, profile data) are managed by your application.
+- **Stateless access JWT limitation:** Issued `HS256` access JWTs remain valid until `exp` unless your application also checks a revocation list or shortens token lifetimes.
+- **ES Modules only:** The package sets `"type": "module"` and exports ESM from `./src/index.js`.
 
 ## Installation
 
@@ -30,40 +36,41 @@
 npm install @suspectjs/core
 ```
 
-> **Note:** `@suspectjs/core` uses native `argon2` bindings and ES Modules in Node.js. Ensure your project supports ES Modules (for example, `"type": "module"` in `package.json` or `.mjs` files).
+> **Note:** `@suspectjs/core` uses native `argon2` bindings, Node.js `node:crypto`, and ES Modules. Ensure your project is configured for ESM (`"type": "module"` in `package.json` or `.mjs` files).
 
 ## Quick Start
-
-The example below shows the complete end-to-end flow: registering a user, saving them in your own store, logging in, and verifying the returned access token.
 
 ```js
 import {
   registerUser,
   loginUser,
   verifyAccessToken,
+  createSession,
+  createRefreshToken,
 } from "@suspectjs/core";
 
 const secret = process.env.JWT_SECRET;
 
-// Example in-memory store (replace with your own database)
+// Simulated application database (replace with your real database)
 const users = new Map();
+const sessions = new Map();
+const refreshTokens = new Map();
 
-// 1. Validate input and hash the password
-const registrationData = await registerUser({
+// 1. Register: validate credentials and hash password with Argon2id
+const { email, passwordHash } = await registerUser({
   email: "  Alice@Example.com ",
   password: "correct-horse-battery-staple",
 });
 
-// 2. Save the user in your database and assign a unique ID
 const savedUser = {
   id: "user-123",
-  email: registrationData.email, // "alice@example.com"
-  passwordHash: registrationData.passwordHash,
+  email,
+  passwordHash,
   name: "Alice", // App-specific fields are managed by your application
 };
 users.set(savedUser.email, savedUser);
 
-// 3. Fetch the user from your database and log them in
+// 2. Login: fetch user from your database, verify password, issue JWT + session + refresh token
 const existingUser = users.get("alice@example.com");
 const loginResult = await loginUser({
   user: existingUser,
@@ -71,137 +78,303 @@ const loginResult = await loginUser({
   secret,
 });
 
-console.log(loginResult);
-// {
-//   userId: "user-123",
-//   accessToken: "eyJhbGciOiJIUzI1NiJ9...",
-//   tokenType: "Bearer",
-//   expiresIn: "15m"
-// }
+const session = createSession({ userId: existingUser.id, expiresIn: "7d" });
+sessions.set(session.id, session);
 
-// 4. Verify the access token on protected requests
-const payload = await verifyAccessToken(loginResult.accessToken, secret);
-console.log(payload);
-// {
-//   userId: "user-123",
-//   issuedAt: 1700000000,
-//   expiresAt: 1700000900
-// }
+const { token: refreshToken, record: refreshRecord } = createRefreshToken({
+  userId: existingUser.id,
+  sessionId: session.id,
+  expiresIn: "7d",
+});
+// Store ONLY `refreshRecord` (which contains `tokenHash`), NEVER raw `refreshToken`
+refreshTokens.set(refreshRecord.tokenHash, refreshRecord);
+
+// 3. Verify access token on protected requests
+const claims = await verifyAccessToken(loginResult.accessToken, secret);
+console.log(claims.userId); // "user-123"
 ```
 
-## Usage Examples
+## Token Storage & Database Responsibilities
 
-### Registration
+Suspect Core separates **raw tokens** (sent to the client or emailed once) from **hashed records** (persisted in your database):
 
-`registerUser` validates `email` and `password`, normalizes the email (`trim().toLowerCase()`), and hashes the password with Argon2id. It does **not** store the user or handle profile fields—you merge and save those in your own database.
+| Artifact | Algorithm | What Core Returns | What Your Database Stores |
+| --- | --- | --- | --- |
+| User password | Argon2id (`argon2`) | `{ email, passwordHash }` | `passwordHash` only (never plaintext) |
+| Refresh token | `crypto.randomBytes(32)` + SHA-256 | `{ token, record }` | `record` (`tokenHash`, `familyId`, `sessionId`, `expiresAt`, `revokedAt`, `replacedByTokenId`) |
+| Password reset token | `crypto.randomBytes(32)` + SHA-256 | `{ token, record }` | `record` (`tokenHash`, `userId`, `expiresAt`, `usedAt`, `revokedAt`) |
+| Email verification token | `crypto.randomBytes(32)` + SHA-256 | `{ token, record }` | `record` (`tokenHash`, `userId`, `email`, `expiresAt`, `usedAt`, `revokedAt`) |
+| Session record | `crypto.randomUUID()` | Session object (`id`, `userId`, `expiresAt`, `revokedAt`, metadata) | Full session record |
+
+- **Why SHA-256 for opaque tokens?** Refresh, reset, and verification tokens generated by Core have 256 bits of random entropy. Hashing with SHA-256 lets your database index and look up records directly by `tokenHash` in constant-time verification without storing raw secrets.
+- **No automatic persistence:** Calling `rotateRefreshToken`, `logout`, `revokeAllUserSessions`, `resetPassword`, or `verifyEmail` returns updated record objects — your application must write those updates to your database (ideally inside a transaction).
+
+## Usage Flows
+
+### Registration & Login
 
 ```js
-import { registerUser } from "@suspectjs/core";
+import { registerUser, loginUser } from "@suspectjs/core";
 
+// Registration
 async function handleSignup(reqBody, db) {
-  // Suspect Core validates and hashes email + password only
   const { email, passwordHash } = await registerUser({
     email: reqBody.email,
     password: reqBody.password,
   });
 
-  // Your application manages profile fields and database persistence
-  const createdUser = await db.users.create({
+  return db.users.create({
     data: {
       email,
       passwordHash,
       name: reqBody.name,
-      username: reqBody.username,
     },
   });
-
-  return {
-    id: createdUser.id,
-    email: createdUser.email,
-    name: createdUser.name,
-  };
 }
-```
 
-### Login
-
-Before calling `loginUser`, your application must look up the user record from its database and pass an object containing at least `id` and `passwordHash`.
-
-```js
-import { loginUser } from "@suspectjs/core";
-
+// Login
 async function handleLogin(reqBody, db) {
-  const normalizedEmail = reqBody.email?.trim().toLowerCase();
+  const email = reqBody.email?.trim().toLowerCase();
+  const user = await db.users.findUnique({ where: { email } });
 
-  // Fetch the user from your own database
-  const user = await db.users.findUnique({
-    where: { email: normalizedEmail },
-  });
-
-  // If `user` is null/missing id/passwordHash, loginUser throws AuthError (401)
-  const session = await loginUser({
+  return loginUser({
     user,
     password: reqBody.password,
     secret: process.env.JWT_SECRET,
     expiresIn: "15m",
   });
-
-  return session;
 }
 ```
 
 ### Password Hashing and Verification
 
-Use `hashPassword` and `verifyPassword` directly if you need custom registration, password-change, or credential-check flows.
-
 ```js
 import { hashPassword, verifyPassword } from "@suspectjs/core";
 
 const passwordHash = await hashPassword("my-secret-password");
-
-const isMatch = await verifyPassword("my-secret-password", passwordHash); // true
-const isWrong = await verifyPassword("wrong-password", passwordHash); // false
+const isValid = await verifyPassword("my-secret-password", passwordHash); // true
 ```
 
 ### Access Token Creation and Verification
-
-Create and verify `HS256` JWTs backed by `jose`. The signing secret must be a string of at least 32 characters.
 
 ```js
 import { createAccessToken, verifyAccessToken } from "@suspectjs/core";
 
 const secret = process.env.JWT_SECRET;
-
-// Create a token (default expiresIn is "15m")
-const token = await createAccessToken("user-123", secret, "1h");
-
-// Verify a token
+const token = await createAccessToken("user-123", secret, "15m");
 const claims = await verifyAccessToken(token, secret);
 // { userId: "user-123", issuedAt: ..., expiresAt: ... }
 ```
 
-### Handling `AuthError`
+### Refresh Token Rotation & Reuse Detection
 
-Validation, login, and token verification errors throw an `AuthError` instance with `message`, `code`, and `statusCode` properties so you can map them directly to HTTP responses.
+When rotating a refresh token, your application must persist `revokedTokenRecord` and `newTokenRecord` atomically in a database transaction. If `rotateRefreshToken` throws `AuthError` with code `REFRESH_TOKEN_REUSED`, revoke the entire token family (and associated session) in your database.
+
+```js
+import {
+  hashRefreshToken,
+  rotateRefreshToken,
+  revokeRefreshTokenFamily,
+  AuthError,
+} from "@suspectjs/core";
+
+async function handleRefresh(rawRefreshToken, db) {
+  const tokenHash = hashRefreshToken(rawRefreshToken);
+  const storedToken = await db.refreshTokens.findByHash(tokenHash);
+  const familyTokens = storedToken
+    ? await db.refreshTokens.findByFamilyId(storedToken.familyId)
+    : [];
+
+  try {
+    const { token, newTokenRecord, revokedTokenRecord } = rotateRefreshToken({
+      token: rawRefreshToken,
+      storedToken,
+      familyTokens,
+      expiresIn: "7d",
+    });
+
+    // Save both records atomically in your database
+    await db.transaction(async (tx) => {
+      await tx.refreshTokens.update(revokedTokenRecord.id, revokedTokenRecord);
+      await tx.refreshTokens.insert(newTokenRecord);
+    });
+
+    return { refreshToken: token };
+  } catch (error) {
+    if (error instanceof AuthError && error.code === "REFRESH_TOKEN_REUSED") {
+      // Compromise detected: revoke the entire token family in your database
+      const revokedFamily = revokeRefreshTokenFamily(familyTokens);
+      await db.refreshTokens.updateMany(revokedFamily);
+    }
+    throw error;
+  }
+}
+```
+
+### Session Lifecycle
+
+Sessions support multiple concurrent devices per user, activity tracking (`touchSession`), listing active sessions (`listActiveSessions`), and single or bulk revocation.
+
+```js
+import {
+  createSession,
+  validateSession,
+  listActiveSessions,
+  touchSession,
+} from "@suspectjs/core";
+
+// Create a session on login (store it in your database)
+const session = createSession({
+  userId: "user-123",
+  expiresIn: "7d",
+  ipAddress: req.ip,
+  userAgent: req.headers["user-agent"],
+  metadata: { device: "Chrome on Linux" },
+});
+await db.sessions.insert(session);
+
+// Validate session on request
+const storedSession = await db.sessions.findById(sessionId);
+validateSession(storedSession); // throws AuthError if invalid, revoked, or expired
+
+// Sliding activity update
+const updatedSession = touchSession(storedSession, { expiresIn: "7d" });
+await db.sessions.update(updatedSession.id, updatedSession);
+
+// List active sessions for a user
+const allUserSessions = await db.sessions.findByUserId("user-123");
+const activeSessions = listActiveSessions(allUserSessions);
+```
+
+### Logout and Token Revocation
+
+```js
+import {
+  logout,
+  revokeAllUserSessions,
+  isTokenRevoked,
+  isSessionRevoked,
+} from "@suspectjs/core";
+
+// Log out current session + refresh token
+const { revokedSession, revokedRefreshToken } = logout({
+  session: currentSessionRecord,
+  refreshToken: currentRefreshTokenRecord,
+});
+await db.sessions.update(revokedSession.id, revokedSession);
+await db.refreshTokens.update(revokedRefreshToken.id, revokedRefreshToken);
+
+// Log out all other sessions for a user
+const userSessions = await db.sessions.findByUserId("user-123");
+const { revokedSessions } = revokeAllUserSessions(userSessions, {
+  userId: "user-123",
+  exceptSessionId: currentSessionRecord.id,
+});
+await db.sessions.updateMany(revokedSessions);
+
+// Check persisted revocation status
+isSessionRevoked(revokedSession); // true
+isTokenRevoked(revokedRefreshToken); // true
+```
+
+> **Important Limitation on Logout & Access JWTs:** Revoking a session or refresh token prevents issuing new access tokens, **but stateless JWT access tokens remain cryptographically valid until their `exp` timestamp** unless your application checks incoming access tokens against a persisted revocation list (e.g., `isTokenRevoked(tokenOrJti, { revokedSet })`) or validates the active `sessionId` on protected routes.
+
+### Password Reset Flow
+
+```js
+import {
+  preparePasswordReset,
+  hashPasswordResetToken,
+  resetPassword,
+} from "@suspectjs/core";
+
+// Step 1: Request password reset (anti-enumeration)
+async function requestReset(email, db, mailer) {
+  const user = await db.users.findByEmail(email?.trim().toLowerCase());
+  const { shouldSend, token, record, message } = preparePasswordReset({
+    user,
+    expiresIn: "15m",
+  });
+
+  if (shouldSend) {
+    await db.passwordResetTokens.insert(record);
+    await mailer.sendResetEmail(user.email, token);
+  }
+
+  // Always return the same generic message whether or not the user exists
+  return { message };
+}
+
+// Step 2: Complete password reset (single-use)
+async function completeReset(rawToken, newPassword, db) {
+  const tokenHash = hashPasswordResetToken(rawToken);
+  const storedToken = await db.passwordResetTokens.findByHash(tokenHash);
+
+  const { userId, passwordHash, consumedTokenRecord } = await resetPassword({
+    token: rawToken,
+    storedToken,
+    newPassword,
+  });
+
+  await db.transaction(async (tx) => {
+    await tx.users.updatePassword(userId, passwordHash);
+    await tx.passwordResetTokens.update(
+      consumedTokenRecord.id,
+      consumedTokenRecord
+    );
+    // Recommended: also revoke all active sessions/refresh tokens for `userId`
+  });
+}
+```
+
+### Email Verification Flow
+
+```js
+import {
+  createEmailVerificationToken,
+  hashEmailVerificationToken,
+  verifyEmail,
+} from "@suspectjs/core";
+
+// Step 1: Create and store verification token, then send via your email service
+const { token, record } = createEmailVerificationToken({
+  userId: savedUser.id,
+  email: savedUser.email,
+  expiresIn: "24h",
+});
+await db.emailVerificationTokens.insert(record);
+// await mailer.sendVerificationEmail(savedUser.email, token);
+
+// Step 2: Verify submitted token and mark it consumed
+const tokenHash = hashEmailVerificationToken(submittedToken);
+const storedToken = await db.emailVerificationTokens.findByHash(tokenHash);
+
+const { userId, consumedTokenRecord } = verifyEmail({
+  token: submittedToken,
+  storedToken,
+});
+
+await db.transaction(async (tx) => {
+  await tx.users.markEmailVerified(userId);
+  await tx.emailVerificationTokens.update(
+    consumedTokenRecord.id,
+    consumedTokenRecord
+  );
+});
+```
+
+### Handling `AuthError`
 
 ```js
 import { registerUser, AuthError } from "@suspectjs/core";
 
 try {
-  await registerUser({
-    email: "not-an-email",
-    password: "123",
-  });
+  await registerUser({ email: "invalid", password: "123" });
 } catch (error) {
   if (error instanceof AuthError) {
-    console.error({
-      name: error.name, // "AuthError"
-      code: error.code, // e.g. "INVALID_EMAIL"
-      statusCode: error.statusCode, // e.g. 400
-      message: error.message, // "Invalid email address"
-    });
+    // error.name === "AuthError", error.code, error.statusCode, error.message
+    console.error(error.code, error.statusCode);
   } else {
-    // Handle unexpected or configuration errors (e.g., invalid JWT_SECRET)
     throw error;
   }
 }
@@ -209,140 +382,70 @@ try {
 
 ## API Reference
 
-All public symbols are exported from `@suspectjs/core`.
+All functions and classes below are exported from `@suspectjs/core` (`src/index.js`).
 
-### Summary
+### Password & Validation
+- `hashPassword(password)` *(async)* — Hashes `password` with Argon2id. Throws `Error` if not a non-empty string.
+- `verifyPassword(password, hash)` *(async)* — Verifies `password` against an Argon2 hash; returns `Promise<boolean>`.
+- `validateUser({ email, password } = {})` — Trims/lowercases `email`, validates format and minimum 8-character `password`; returns `{ email, password }` or throws `AuthError` (`400`).
+- `registerUser({ email, password } = {})` *(async)* — Validates credentials and returns `Promise<{ email, passwordHash }>`.
 
-| Export | Kind | Description |
-| --- | --- | --- |
-| `validateUser` | Function | Validates and normalizes `email` and validates `password` |
-| `registerUser` | Async Function | Validates registration credentials and hashes the password |
-| `loginUser` | Async Function | Verifies user credentials and issues a JWT access token |
-| `hashPassword` | Async Function | Hashes a plain-text password using Argon2id |
-| `verifyPassword` | Async Function | Verifies a plain-text password against an Argon2 hash |
-| `createAccessToken` | Async Function | Signs an `HS256` JWT access token |
-| `verifyAccessToken` | Async Function | Verifies an `HS256` JWT access token and extracts claims |
-| `AuthError` | Class (`Error`) | Structured authentication error with `code` and `statusCode` |
+### Login & Access Tokens
+- `loginUser({ user, password, secret, expiresIn = "15m" } = {})` *(async)* — Verifies `password` against `user.passwordHash` (`user.id` required) and returns `Promise<{ userId, accessToken, tokenType: "Bearer", expiresIn }>`. Throws `AuthError` (`INVALID_CREDENTIALS`, `401`) on invalid credentials or `Error` if `secret` is invalid.
+- `createAccessToken(userId, secret, expiresIn = "15m")` *(async)* — Signs an `HS256` JWT (`sub`, `iat`, `exp`). Requires `secret` string of >= 32 characters.
+- `verifyAccessToken(token, secret)` *(async)* — Verifies an `HS256` JWT and returns `Promise<{ userId, issuedAt, expiresAt }>`, or throws `AuthError` (`INVALID_TOKEN`, `401`).
 
----
+### Refresh Tokens
+- `createRefreshToken({ userId, sessionId = null, familyId, expiresIn = "7d", now = new Date() } = {})` — Returns `{ token, record }` where `record` stores `tokenHash` (SHA-256), `familyId`, `sessionId`, `createdAt`, `expiresAt`.
+- `hashRefreshToken(token)` — Returns SHA-256 hex digest for database lookup.
+- `verifyRefreshToken({ token, storedToken, familyTokens, now = new Date() } = {})` — Constant-time verifies `token` against `storedToken.tokenHash`, checks reuse (`REFRESH_TOKEN_REUSED`), revocation (`REFRESH_TOKEN_REVOKED`), and expiration (`REFRESH_TOKEN_EXPIRED`).
+- `rotateRefreshToken({ token, storedToken, familyTokens, expiresIn = "7d", now = new Date() } = {})` — Verifies token (detecting reuse) and returns `{ token, newTokenRecord, revokedTokenRecord }`.
+- `revokeRefreshToken(storedToken, { reason = "revoked", now = new Date() } = {})` — Returns updated record with `revokedAt` and `revokedReason`.
+- `revokeRefreshTokenFamily(familyTokens, { reason = "reuse_detected", now = new Date() } = {})` — Marks all records in a token family as revoked.
 
-### `validateUser({ email, password } = {})`
+### Session Management
+- `createSession({ userId, expiresIn = "7d", metadata = {}, ipAddress = null, userAgent = null, now = new Date() } = {})` — Returns a new session record with unique `id`.
+- `validateSession(session, { now = new Date() } = {})` — Validates structure, revocation (`SESSION_REVOKED`), and expiration (`SESSION_EXPIRED`).
+- `isSessionActive(session, { now = new Date() } = {})` — Boolean helper returning `true` if `session` is valid and active.
+- `listActiveSessions(sessions, { userId, now = new Date() } = {})` — Filters an array of persisted sessions to active ones (optionally filtered by `userId`).
+- `touchSession(session, { expiresIn, now = new Date() } = {})` — Validates `session`, updates `lastActiveAt`, and optionally extends `expiresAt`.
 
-Synchronously validates and normalizes user registration credentials.
+### Logout & Revocation
+- `logout({ session, refreshToken, reason = "logout", now = new Date() } = {})` — Marks `session` and/or `refreshToken` as revoked and returns `{ revokedSession, revokedRefreshToken, revokedAt }`.
+- `revokeSession(session, { reason = "logout", now = new Date() } = {})` — Marks a session record as revoked.
+- `revokeAllUserSessions(sessions, { userId, exceptSessionId, reason = "logout_all", now = new Date() } = {})` — Revokes all sessions for `userId` (optionally keeping `exceptSessionId`), returning `{ sessions, revokedSessions, revokedCount }`.
+- `isSessionRevoked(session)` — Returns `true` if `session.revokedAt` is set.
+- `isTokenRevoked(tokenOrRecord, { revokedSet } = {})` — Checks persisted `revokedAt` / `replacedByTokenId` or an application-supplied `revokedSet` of IDs, `jti`s, or hashes.
 
-- **Parameters:**
-  - `email` (`string`): Must be a non-empty string matching `/^[^\s@]+@[^\s@]+\.[^\s@]+$/` after trimming. Normalized with `.trim().toLowerCase()`.
-  - `password` (`string`): Must be a non-empty string of at least 8 characters.
-- **Returns:** `{ email: string, password: string }`
-- **Throws:** `AuthError` with status `400`:
-  - `EMAIL_REQUIRED` — `email` is missing, not a string, or blank
-  - `INVALID_EMAIL` — `email` does not match the email format check
-  - `PASSWORD_REQUIRED` — `password` is missing, not a string, or empty
-  - `PASSWORD_TOO_SHORT` — `password` is shorter than 8 characters
+### Password Reset
+- `createPasswordResetToken({ userId, expiresIn = "15m", now = new Date() } = {})` — Returns `{ token, record }`.
+- `preparePasswordReset({ user, expiresIn = "15m", now = new Date() } = {})` — Anti-enumeration helper returning `{ shouldSend, token, record, message }`.
+- `hashPasswordResetToken(token)` — Returns SHA-256 hex digest for lookup.
+- `verifyPasswordResetToken({ token, storedToken, now = new Date() } = {})` — Constant-time verifies token, single-use state (`RESET_TOKEN_USED`), revocation (`RESET_TOKEN_REVOKED`), and expiry (`RESET_TOKEN_EXPIRED`).
+- `consumePasswordResetToken(storedToken, { now = new Date() } = {})` — Marks record as consumed (`usedAt`).
+- `resetPassword({ token, storedToken, newPassword, now = new Date() } = {})` *(async)* — Verifies token, validates & Argon2id-hashes `newPassword`, consumes token, and returns `Promise<{ userId, passwordHash, consumedTokenRecord }>`.
 
----
+### Email Verification
+- `createEmailVerificationToken({ userId, email, expiresIn = "24h", now = new Date() } = {})` — Returns `{ token, record }`. `email` is optional and normalized when provided.
+- `hashEmailVerificationToken(token)` — Returns SHA-256 hex digest for lookup.
+- `verifyEmailVerificationToken({ token, storedToken, email, now = new Date() } = {})` — Constant-time verifies token, optional `email` binding, single-use state (`VERIFICATION_TOKEN_USED`), revocation (`VERIFICATION_TOKEN_REVOKED`), and expiry (`VERIFICATION_TOKEN_EXPIRED`).
+- `consumeEmailVerificationToken(storedToken, { now = new Date() } = {})` — Marks record as consumed (`usedAt`).
+- `verifyEmail({ token, storedToken, email, now = new Date() } = {})` — Verifies token, marks it consumed, and returns `{ verified: true, userId, email, verifiedAt, consumedTokenRecord }`.
 
-### `registerUser({ email, password } = {})`
+### Errors
+- `new AuthError(message, code, statusCode = 401)` — Subclass of `Error` with `name = "AuthError"`, `code`, and `statusCode`.
 
-Validates user credentials using `validateUser` and hashes the password using `hashPassword`.
+## Security Recommendations
 
-- **Parameters:**
-  - `email` (`string`)
-  - `password` (`string`)
-- **Returns:** `Promise<{ email: string, passwordHash: string }>`
-- **Throws:** `AuthError` (from `validateUser`) or `Error` (from `hashPassword`).
-
----
-
-### `loginUser({ user, password, secret, expiresIn = "15m" } = {})`
-
-Verifies a user's password against their stored `passwordHash` and issues a signed JWT access token.
-
-- **Parameters:**
-  - `user` (`{ id: string | number, passwordHash: string }`): User record fetched from your database.
-  - `password` (`string`): Plain-text password submitted by the user.
-  - `secret` (`string`): Signing secret passed to `createAccessToken` (must be at least 32 characters).
-  - `expiresIn` (`string | number`, optional): Token expiration accepted by `jose` (defaults to `"15m"`).
-- **Returns:** `Promise<{ userId: string | number, accessToken: string, tokenType: "Bearer", expiresIn: string | number }>`
-- **Throws:**
-  - `AuthError` (`INVALID_CREDENTIALS`, status `401`) if `user`, `user.id`, or `user.passwordHash` is missing, `password` is not a non-empty string, or password verification fails.
-  - `Error` if `createAccessToken` rejects due to a missing or invalid `secret`.
-
----
-
-### `hashPassword(password)`
-
-Hashes a password using `argon2.hash` with `argon2.argon2id`.
-
-- **Parameters:**
-  - `password` (`string`): Non-empty string.
-- **Returns:** `Promise<string>` — The Argon2id encoded hash string.
-- **Throws:** `Error("Password must be a non-empty string")` if `password` is not a non-empty string.
-
----
-
-### `verifyPassword(password, hash)`
-
-Verifies a plain-text password against an Argon2 hash using `argon2.verify`.
-
-- **Parameters:**
-  - `password` (`string`)
-  - `hash` (`string`)
-- **Returns:** `Promise<boolean>` — Returns `true` if the password matches; returns `false` if inputs are not strings, the password does not match, or verification fails.
-
----
-
-### `createAccessToken(userId, secret, expiresIn = "15m")`
-
-Creates a signed `HS256` JWT with `sub` set to `String(userId)`, `iat`, and `exp`.
-
-- **Parameters:**
-  - `userId` (`string | number`): Truthy user identifier stored as the JWT `sub` claim (`String(userId)`).
-  - `secret` (`string`): Signing secret of at least 32 characters.
-  - `expiresIn` (`string | number`, optional): Expiration duration passed to `jose`'s `.setExpirationTime()` (defaults to `"15m"`).
-- **Returns:** `Promise<string>` — Compact JWT string.
-- **Throws:** `Error` if `userId` is falsy, `secret` is missing, or `secret` is not a string of at least 32 characters.
-
----
-
-### `verifyAccessToken(token, secret)`
-
-Verifies a JWT using `HS256` and returns extracted claims.
-
-- **Parameters:**
-  - `token` (`string`): Compact JWT string.
-  - `secret` (`string`): Signing secret used to create the token (at least 32 characters).
-- **Returns:** `Promise<{ userId: string | undefined, issuedAt: number | undefined, expiresAt: number | undefined }>` (mapped from `payload.sub`, `payload.iat`, and `payload.exp`).
-- **Throws:** `AuthError("Invalid or expired access token", "INVALID_TOKEN", 401)` on invalid, expired, or mis-signed tokens (or if `secret` fails validation).
-
----
-
-### `AuthError`
-
-Custom error class extending `Error`.
-
-```js
-new AuthError(message, code, statusCode = 401)
-```
-
-- `error.name`: `"AuthError"`
-- `error.message`: Human-readable error description
-- `error.code`: Machine-readable error code string (e.g., `"INVALID_CREDENTIALS"`)
-- `error.statusCode`: HTTP status code number (defaults to `401`)
-
-## Security Notes
-
-- **Protect your JWT secret:** Store `JWT_SECRET` in environment variables (e.g., `process.env.JWT_SECRET`) or a secrets manager, using a strong, high-entropy secret of at least 32 characters in production.
-- **Never expose secrets or tokens:** Do not commit secrets to source control, and avoid logging JWT secrets, signing keys, or raw access tokens in application logs.
-- **Never store plaintext passwords:** Always hash passwords with `registerUser` or `hashPassword` (Argon2id) before persisting user records, and never store or return plaintext passwords.
-- **Always use HTTPS:** Transmit passwords and Bearer access tokens only over TLS/HTTPS in production.
-- **Avoid leaking account existence:** `loginUser` intentionally throws the same `INVALID_CREDENTIALS` error (`401`) whether the user is not found (`user` is `null`) or the password is incorrect. Keep this behavior in your route handlers.
-- **Rate limiting and account protection:** Suspect Core does not include rate limiting, brute-force lockouts, or CSRF protection. Implement rate limiting on login and registration endpoints in your application or API gateway.
-- **No built-in token revocation:** `HS256` access tokens are stateless and remain valid until `exp` unless you implement revocation or short expiration windows in your application.
+- **Keep JWT secrets in environment variables:** Store `JWT_SECRET` in `process.env.JWT_SECRET` or a secrets manager, using a strong random secret of at least 32 characters.
+- **Never store plaintext passwords or raw tokens:** Persist only Argon2id `passwordHash` values and SHA-256 `tokenHash` records.
+- **Never expose secrets or tokens in logs or source control:** Do not commit `.env` files, JWT secrets, raw refresh/reset/verification tokens, or session tokens, and scrub them from application logs.
+- **Use HTTPS in production:** Always serve authentication endpoints and transmit tokens/credentials over TLS/HTTPS.
+- **Secure cookie settings:** When storing refresh tokens or session IDs in HTTP cookies, configure `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict`), and a restrictive `Path` / `Max-Age`, along with CSRF protection for cookie-authenticated endpoints.
+- **Keep access tokens short-lived:** Pair short-lived JWT access tokens (e.g., `5m`–`15m`) with rotating refresh tokens stored safely in your database.
+- **Add rate limiting:** Protect login, registration, refresh, password reset, and verification endpoints with rate limiting and abuse controls in your HTTP layer.
 
 ## Contributing
-
-Contributions are welcome! To work on `@suspectjs/core` locally:
 
 1. Clone the repository:
    ```bash
@@ -357,7 +460,6 @@ Contributions are welcome! To work on `@suspectjs/core` locally:
    ```bash
    npm run test:run
    ```
-   (Or run `npm test` for Vitest watch mode.)
 
 Please open an issue at [GitHub Issues](https://github.com/Panay5423/Suspect/issues) to discuss significant changes before submitting a pull request.
 
