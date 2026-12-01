@@ -1,19 +1,30 @@
 {
-  "name": "suspect",
-  "version": "1.0.0",
-  "description": "Suspect is an open-source authentication system for developers, built to provide secure, modular, and developer-friendly authentication with a focus on simplicity, flexibility, and extensibility.",
-  "main": "index.js",
+  "name": "@suspect/core",
+  "version": "0.1.0",
+  "description": "Core authentication engine for Suspect",
+  "main": "./src/index.js",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "vitest",
+    "test:run": "vitest run"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Panay5423/Suspect.git"
   },
-  "keywords": [],
+  "keywords": [
+    "suspect",
+    "authentication",
+    "auth",
+    "security",
+    "password-hashing",
+    "jwt"
+  ],
   "author": "",
   "license": "ISC",
-  "type": "commonjs",
   "bugs": {
     "url": "https://github.com/Panay5423/Suspect/issues"
   },
@@ -25,5 +36,8 @@
   "devDependencies": {
     "eslint": "^10.16.0",
     "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "argon2@0.45.2": true
   }
 }
