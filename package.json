@@ -1,6 +1,6 @@
 {
   "name": "@suspectjs/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Core authentication engine for Suspect",
   "main": "./src/index.js",
   "type": "module",
