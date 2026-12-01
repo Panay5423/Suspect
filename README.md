@@ -1,4 +1,7 @@
-# Suspect Core (`@suspect/core`)
+# Suspect Core (`@suspectjs/core`)
+
+[![npm version](https://img.shields.io/npm/v/@suspectjs/core.svg)](https://www.npmjs.com/package/@suspectjs/core)
+[![npm downloads](https://img.shields.io/npm/dm/@suspectjs/core.svg)](https://www.npmjs.com/package/@suspectjs/core)
 
 **Suspect Core** is the framework-independent core authentication engine for **Suspect** — an open-source authentication system for Node.js developers, focused on simplicity, modularity, and clear separation between authentication logic and your application's storage layer.
 
@@ -14,7 +17,7 @@
 
 ## Current Project Status & Limitations
 
-`@suspect/core` is currently at **v0.1.0** and provides foundational authentication primitives. Before adopting it, note the following scope and limitations:
+`@suspectjs/core` is currently at **v0.1.0** and provides foundational authentication primitives. Before adopting it, note the following scope and limitations:
 
 - **No database integration:** Suspect Core does **not** connect to a database, manage database adapters, or save/fetch users automatically. Your application is responsible for persisting registration output and retrieving user records for login.
 - **Email and password only:** `validateUser` and `registerUser` currently accept and return only `email` and `password` (`{ email, passwordHash }` from `registerUser`). Application-specific fields such as `name`, `username`, `phone`, or profile metadata must be validated and stored separately by your application.
@@ -24,10 +27,10 @@
 ## Installation
 
 ```bash
-npm install @suspect/core
+npm install @suspectjs/core
 ```
 
-> **Note:** `@suspect/core` uses native `argon2` bindings and ES Modules in Node.js. Ensure your project supports ES Modules (for example, `"type": "module"` in `package.json` or `.mjs` files).
+> **Note:** `@suspectjs/core` uses native `argon2` bindings and ES Modules in Node.js. Ensure your project supports ES Modules (for example, `"type": "module"` in `package.json` or `.mjs` files).
 
 ## Quick Start
 
@@ -38,7 +41,7 @@ import {
   registerUser,
   loginUser,
   verifyAccessToken,
-} from "@suspect/core";
+} from "@suspectjs/core";
 
 const secret = process.env.JWT_SECRET;
 
@@ -93,7 +96,7 @@ console.log(payload);
 `registerUser` validates `email` and `password`, normalizes the email (`trim().toLowerCase()`), and hashes the password with Argon2id. It does **not** store the user or handle profile fields—you merge and save those in your own database.
 
 ```js
-import { registerUser } from "@suspect/core";
+import { registerUser } from "@suspectjs/core";
 
 async function handleSignup(reqBody, db) {
   // Suspect Core validates and hashes email + password only
@@ -125,7 +128,7 @@ async function handleSignup(reqBody, db) {
 Before calling `loginUser`, your application must look up the user record from its database and pass an object containing at least `id` and `passwordHash`.
 
 ```js
-import { loginUser } from "@suspect/core";
+import { loginUser } from "@suspectjs/core";
 
 async function handleLogin(reqBody, db) {
   const normalizedEmail = reqBody.email?.trim().toLowerCase();
@@ -152,7 +155,7 @@ async function handleLogin(reqBody, db) {
 Use `hashPassword` and `verifyPassword` directly if you need custom registration, password-change, or credential-check flows.
 
 ```js
-import { hashPassword, verifyPassword } from "@suspect/core";
+import { hashPassword, verifyPassword } from "@suspectjs/core";
 
 const passwordHash = await hashPassword("my-secret-password");
 
@@ -165,7 +168,7 @@ const isWrong = await verifyPassword("wrong-password", passwordHash); // false
 Create and verify `HS256` JWTs backed by `jose`. The signing secret must be a string of at least 32 characters.
 
 ```js
-import { createAccessToken, verifyAccessToken } from "@suspect/core";
+import { createAccessToken, verifyAccessToken } from "@suspectjs/core";
 
 const secret = process.env.JWT_SECRET;
 
@@ -182,7 +185,7 @@ const claims = await verifyAccessToken(token, secret);
 Validation, login, and token verification errors throw an `AuthError` instance with `message`, `code`, and `statusCode` properties so you can map them directly to HTTP responses.
 
 ```js
-import { registerUser, AuthError } from "@suspect/core";
+import { registerUser, AuthError } from "@suspectjs/core";
 
 try {
   await registerUser({
@@ -206,7 +209,7 @@ try {
 
 ## API Reference
 
-All public symbols are exported from `@suspect/core`.
+All public symbols are exported from `@suspectjs/core`.
 
 ### Summary
 
@@ -329,7 +332,9 @@ new AuthError(message, code, statusCode = 401)
 
 ## Security Notes
 
-- **Protect your JWT secret:** Never hardcode secrets in source code or commit them to version control. Load `JWT_SECRET` from environment variables (e.g., `process.env.JWT_SECRET`) or a secrets manager, and use a strong, high-entropy secret of at least 32 characters in production.
+- **Protect your JWT secret:** Store `JWT_SECRET` in environment variables (e.g., `process.env.JWT_SECRET`) or a secrets manager, using a strong, high-entropy secret of at least 32 characters in production.
+- **Never expose secrets or tokens:** Do not commit secrets to source control, and avoid logging JWT secrets, signing keys, or raw access tokens in application logs.
+- **Never store plaintext passwords:** Always hash passwords with `registerUser` or `hashPassword` (Argon2id) before persisting user records, and never store or return plaintext passwords.
 - **Always use HTTPS:** Transmit passwords and Bearer access tokens only over TLS/HTTPS in production.
 - **Avoid leaking account existence:** `loginUser` intentionally throws the same `INVALID_CREDENTIALS` error (`401`) whether the user is not found (`user` is `null`) or the password is incorrect. Keep this behavior in your route handlers.
 - **Rate limiting and account protection:** Suspect Core does not include rate limiting, brute-force lockouts, or CSRF protection. Implement rate limiting on login and registration endpoints in your application or API gateway.
@@ -337,7 +342,7 @@ new AuthError(message, code, statusCode = 401)
 
 ## Contributing
 
-Contributions are welcome! To work on `@suspect/core` locally:
+Contributions are welcome! To work on `@suspectjs/core` locally:
 
 1. Clone the repository:
    ```bash
